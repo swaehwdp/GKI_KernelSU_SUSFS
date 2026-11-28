@@ -646,6 +646,14 @@ jobs:
             exit 0
           fi
 
+          # 新版 builtin 是 unity 构建，版本定义下沉到 kernel/kbuild-config/version.mk，
+          # Kbuild 只是 include 入口，直接 grep Kbuild 会落空。
+          if ! grep -qE '^[[:space:]]*(define get_ksu_version_full|KSU_VERSION_FULL[[:space:]]*:=)' "$KBUILD_FILE" \
+              && [ -f ./kernel/kbuild-config/version.mk ]; then
+            echo "版本定义不在 $KBUILD_FILE，改用 ./kernel/kbuild-config/version.mk"
+            KBUILD_FILE="./kernel/kbuild-config/version.mk"
+          fi
+
           if grep -qE '^[[:space:]]*define get_ksu_version_full$' "$KBUILD_FILE"; then
             VERSION_FORMAT="legacy"
             VERSION_TOKEN='$1'
@@ -653,8 +661,9 @@ jobs:
             VERSION_FORMAT="assignment"
             VERSION_TOKEN='$(VERSION_TAG)'
           else
-            echo "::error::无法识别 $KBUILD_FILE 的 SukiSU 版本字符串格式"
-            exit 1
+            # 版本标识只是美化，不应让布局变动中断整个内核构建。
+            echo "::warning title=SukiSU 版本标识::无法识别 $KBUILD_FILE 的版本字符串格式，跳过本次定制"
+            exit 0
           fi
 
           GIT_HASH=$(git rev-parse --short=8 HEAD)
