@@ -442,12 +442,88 @@ jobs:
 
       - name: 应用 Stock Config 伪装
         run: |
-          STOCK_SRC="$GITHUB_WORKSPACE/config/stock_defconfig"
+          KVER="${{ inputs.kernel_version }}"
           STOCK_DST="$KERNEL_ROOT/common/arch/arm64/configs/stock_defconfig"
+          STOCK_SRC=""
 
-          if [ ! -f "$STOCK_SRC" ]; then
-            echo "未检测到 $STOCK_SRC，跳过 Stock Config 伪装。"
+          # 优先级：通用 stock_defconfig > 版本专用 stock_<kver>.config > 官方预编译内核提取
+          if [ -f "$GITHUB_WORKSPACE/config/stock_defconfig" ]; then
+            STOCK_SRC="$GITHUB_WORKSPACE/config/stock_defconfig"
+            echo "使用通用 stock_defconfig: $STOCK_SRC"
+          elif [ -f "$GITHUB_WORKSPACE/config/stock_${KVER}.config" ]; then
+            STOCK_SRC="$GITHUB_WORKSPACE/config/stock_${KVER}.config"
+            echo "使用版本专用 stock config: $STOCK_SRC"
+          else
+            WORKDIR=$(mktemp -d)
+            STOCK_URL="https://android.googlesource.com/kernel/prebuilts/${KVER}/arm64/+/refs/heads/main/kernel-${KVER}-gz?format=TEXT"
+            echo "下载官方 GKI ${KVER} 预编译内核以提取库存配置: $STOCK_URL"
+            if curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors --connect-timeout 30 --max-time 900 \
+                "$STOCK_URL" | base64 -d > "$WORKDIR/kernel.img" && [ -s "$WORKDIR/kernel.img" ]; then
+              echo "已下载 $(wc -c < "$WORKDIR/kernel.img") 字节"
+
+              # 文件名带 -gz：先判断并按 gzip 解压，后面所有提取都在原始 Image 上做
+              IMG="$WORKDIR/kernel.img"
+              if gzip -t "$IMG" 2>/dev/null; then
+                echo "检测到 gzip 压缩，先解压"
+                if gunzip -c "$IMG" > "$WORKDIR/kernel.raw" 2>/dev/null && [ -s "$WORKDIR/kernel.raw" ]; then
+                  IMG="$WORKDIR/kernel.raw"
+                  echo "解压后 $(wc -c < "$IMG") 字节"
+                else
+                  echo "::warning::解压失败，继续在压缩文件上尝试"
+                fi
+              fi
+
+              # 首选内核自带脚本
+              EXTRACT_SCRIPT="$KERNEL_ROOT/common/scripts/extract-ikconfig"
+              [ -f "$EXTRACT_SCRIPT" ] || EXTRACT_SCRIPT="$KERNEL_ROOT/common/scripts/extract-ikconfig.sh"
+              if [ -f "$EXTRACT_SCRIPT" ]; then
+                if bash "$EXTRACT_SCRIPT" "$IMG" > "$WORKDIR/stock.config" 2>/dev/null \
+                    && grep -q '^CONFIG_' "$WORKDIR/stock.config"; then
+                  STOCK_SRC="$WORKDIR/stock.config"
+                  echo "已用 extract-ikconfig 提取库存配置"
+                else
+                  echo "extract-ikconfig 未提取出配置，改用内置方式"
+                fi
+              else
+                echo "::warning::未找到 extract-ikconfig，改用内置方式"
+              fi
+
+              # 兜底：直接定位 IKCFG_ST / IKCFG_ED 段并解压（纯 shell，不依赖 python）
+              if [ -z "$STOCK_SRC" ]; then
+                ST_POS=$(LC_ALL=C grep -abo 'IKCFG_ST' "$IMG" | head -n1 | cut -d: -f1)
+                ED_POS=$(LC_ALL=C grep -abo 'IKCFG_ED' "$IMG" | head -n1 | cut -d: -f1)
+                if [ -n "$ST_POS" ] && [ -n "$ED_POS" ] && [ "$ED_POS" -gt "$ST_POS" ]; then
+                  tail -c +$((ST_POS + 9)) "$IMG" | head -c $((ED_POS - ST_POS - 8)) > "$WORKDIR/ikcfg.bin"
+                  if gunzip -c "$WORKDIR/ikcfg.bin" > "$WORKDIR/stock.config" 2>/dev/null \
+                      && grep -q '^CONFIG_' "$WORKDIR/stock.config"; then
+                    STOCK_SRC="$WORKDIR/stock.config"
+                    echo "已用 IKCFG 段直读方式提取库存配置"
+                  fi
+                else
+                  echo "::warning::未在预编译内核中找到 IKCFG 段"
+                fi
+              fi
+            else
+              echo "::warning::下载官方 GKI ${KVER} 预编译内核失败"
+            fi
+          fi
+
+          if [ -z "$STOCK_SRC" ] || [ ! -f "$STOCK_SRC" ]; then
+            echo "::warning title=Stock Config 伪装已跳过::无法获取库存配置，/proc/config.gz 将暴露真实构建配置"
             exit 0
+          fi
+
+          # 库存配置必须干净，否则伪装毫无意义
+          if grep -qE '^CONFIG_(KSU|KSU_SUSFS)' "$STOCK_SRC"; then
+            echo "::error::库存配置包含 KSU/SUSFS 选项，伪装目的无法达成: $STOCK_SRC"
+            exit 1
+          fi
+
+          STOCK_LINES=$(grep -c '^CONFIG_' "$STOCK_SRC" || true)
+          echo "库存配置 CONFIG_ 行数: $STOCK_LINES"
+          if [ "$STOCK_LINES" -lt 1500 ]; then
+            echo "::error::库存配置只有 $STOCK_LINES 行 CONFIG_，不像完整 .config，拒绝使用"
+            exit 1
           fi
 
           mkdir -p "$(dirname "$STOCK_DST")"
@@ -455,7 +531,7 @@ jobs:
             echo "::error::复制 stock_defconfig 失败: $STOCK_SRC -> $STOCK_DST"
             exit 1
           fi
-          echo "已复制 stock_defconfig -> $STOCK_DST"
+          echo "已复制库存配置 -> $STOCK_DST（$STOCK_LINES 行 CONFIG_，共 $(wc -l < "$STOCK_DST") 行）"
 
           NEW_RULE='$(obj)/config_data: arch/arm64/configs/stock_defconfig FORCE'
           OLD_RULE='$(obj)/config_data: $(KCONFIG_CONFIG) FORCE'
