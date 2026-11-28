@@ -630,6 +630,32 @@ jobs:
             echo "KSU_LATEST_COMMIT_DATE=未知" >> $GITHUB_ENV
           fi
 
+      # SukiSU builtin 分支用「目标内核 security.h 是否存在 struct selinux_state」
+      # 判断 avc_has_perm 的签名。但该参数自 6.4 起已移除（结构体本身 6.6 仍在），
+      # 6.6 / 6.12 会被误判成旧签名，编译报 "too many arguments"。
+      - name: 修正 SukiSU avc_has_perm 兼容探针
+        if: inputs.ksu_mode != '禁用KSU'
+        working-directory: ${{ env.KERNEL_ROOT }}
+        run: |
+          UTIL_H="KernelSU/kernel/include/util.h"
+          if [ ! -f "$UTIL_H" ]; then
+            echo "未找到 $UTIL_H，跳过"
+            exit 0
+          fi
+          if ! grep -q 'avc_has_perm(&selinux_state' "$UTIL_H"; then
+            echo "无需修正：$UTIL_H 未使用 selinux_state 参数"
+            exit 0
+          fi
+          # 结构体在 6.6 仍存在，只能按内核版本判断：6.4 起不再传 state。
+          sed -i 's|^#if defined(KSU_COMPAT_HAS_SELINUX_STATE)[[:space:]]*$|#if defined(KSU_COMPAT_HAS_SELINUX_STATE) \&\& LINUX_VERSION_CODE < KERNEL_VERSION(6, 4, 0)|' "$UTIL_H"
+          if grep -qE '^#if defined\(KSU_COMPAT_HAS_SELINUX_STATE\)[[:space:]]*$' "$UTIL_H"; then
+            echo "::error::$UTIL_H 的 avc_has_perm 探针修正失败"
+            grep -n 'SELINUX_STATE' "$UTIL_H" >&2
+            exit 1
+          fi
+          echo "已修正 avc_has_perm 探针："
+          grep -n 'SELINUX_STATE' "$UTIL_H"
+
       - name: 配置 SukiSU 管理器信息
         if: (inputs.ksu_variant == 'SukiSU' || inputs.ksu_variant == 'SukiSU(40726)' || inputs.ksu_variant == 'SukiSU(40548)') && inputs.ksu_mode != '禁用KSU'
         working-directory: ${{ env.KERNEL_ROOT }}/KernelSU
