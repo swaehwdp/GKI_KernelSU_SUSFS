@@ -126,15 +126,26 @@ jobs:
               echo "::error::无法从 GitHub main 解析 SukiSU-Nova 版本规则或提交数"
               exit 1
             fi
-            # 加偏移量的新规则从 35000 开始，不能回退到旧规则的 30000 系列 APK。
-            if [ "$OFFSET_SIGN" == "+" ]; then
+            # 内核版本由 build.yml 对齐到「官方当前可得的 Manager APK 版本」，
+            # 这里必须用同一口径，否则 artifact 命名会再次和内核版本错位。
+            APK_VER=$(gh api "repos/$NOVA_GITHUB_REPO/releases?per_page=30" \
+              --jq '[.[].assets[]?.name] | .[] ' 2>/dev/null \
+              | grep -oE 'SukiSU_Nova_[A-Za-z0-9._-]+_[0-9]+-arm64-v8a-release\.apk' \
+              | sed -E 's/.*_([0-9]+)-arm64-v8a-release\.apk$/\1/' | sort -n | tail -n1 || true)
+            if [[ "$APK_VER" =~ ^[0-9]+$ ]]; then
+              KSU_VERSION=$APK_VER
+              NOVA_MIN_VERSION=$APK_VER
+              echo "官方 Manager APK 最高版本: $APK_VER（内核侧已对齐到同一数字）"
+            elif [ "$OFFSET_SIGN" == "+" ]; then
               KSU_VERSION=$((VERSION_BASE + MAIN_COUNT + VERSION_OFFSET))
               NOVA_MIN_VERSION=35000
+              echo "::warning::未取到 APK 版本，回退到提交数推导: $KSU_VERSION"
             else
               KSU_VERSION=$((VERSION_BASE + MAIN_COUNT - VERSION_OFFSET))
               NOVA_MIN_VERSION=$VERSION_BASE
+              echo "::warning::未取到 APK 版本，回退到提交数推导: $KSU_VERSION"
             fi
-            echo "SukiSU-Nova GitHub main 提交数: $MAIN_COUNT，Manager 版本上限: $KSU_VERSION"
+            echo "SukiSU-Nova GitHub main 提交数: $MAIN_COUNT，Manager 版本: $KSU_VERSION"
             echo "NOVA_MIN_VERSION=$NOVA_MIN_VERSION" >> "$GITHUB_ENV"
           elif [ "${{ inputs.kernelsu_variant }}" == "SukiSU(40726)" ]; then
             KSU_VERSION=40726
