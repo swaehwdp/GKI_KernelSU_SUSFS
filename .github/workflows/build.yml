@@ -756,6 +756,22 @@ jobs:
             KBUILD_FILE="./kernel/kbuild-config/version.mk"
           fi
 
+          # 内核 KSU 版本对齐「官方当前可得的 Manager APK 版本」。
+          # 内核版本取自 Forgejo main 提交数（4119），Manager 只有 GitHub Release 的
+          # APK（按 GitHub main 4008 提交算），两者相差约 111，会出现 35115 / 35000 倒挂。
+          UPSTREAM_MGR_VER=$(curl -fsSL --retry 3 --connect-timeout 20 \
+            "https://api.github.com/repos/SukiSU-Nova/SukiSU-Nova/releases?per_page=30" \
+            | grep -oE 'SukiSU_Nova_[A-Za-z0-9._-]+_[0-9]+-arm64-v8a-release\.apk' \
+            | sed -E 's/.*_([0-9]+)-arm64-v8a-release\.apk$/\1/' | sort -n | tail -n1 || true)
+          if [[ "$UPSTREAM_MGR_VER" =~ ^[0-9]+$ ]] \
+              && grep -qE '^[[:space:]]*KSU_VERSION[[:space:]]*:=' "$KBUILD_FILE"; then
+            sed -i -E "s|^[[:space:]]*KSU_VERSION[[:space:]]*:=.*|KSU_VERSION     := $UPSTREAM_MGR_VER|" "$KBUILD_FILE"
+            echo "内核 KSU_VERSION 已固定为 $UPSTREAM_MGR_VER（对齐官方 Manager APK）"
+            grep -nE '^[[:space:]]*KSU_VERSION[[:space:]]*:=' "$KBUILD_FILE"
+          else
+            echo "::warning::未获取到官方 Manager APK 版本，保持源码原有版本规则"
+          fi
+
           if grep -qE '^[[:space:]]*define get_ksu_version_full$' "$KBUILD_FILE"; then
             VERSION_FORMAT="legacy"
             VERSION_TOKEN='$1'
@@ -1615,6 +1631,11 @@ jobs:
                 exit 1
               fi
               echo "CONFIG_KPM=y" >> "$DEFCONFIG"
+            elif grep -RqsE '^[[:space:]]*config[[:space:]]+KPM([[:space:]]|$)' common KernelSU 2>/dev/null; then
+              # builtin 起 Kconfig 把 CONFIG_KPM 改成 default y，disabled 时什么都不写
+              # 会让它走默认值 y，KPM 依然被编进内核。必须显式写 not set。
+              echo "# CONFIG_KPM is not set" >> "$DEFCONFIG"
+              echo "已显式关闭 KPM（源码声明了 CONFIG_KPM，写入 not set）"
             fi
           fi
 
