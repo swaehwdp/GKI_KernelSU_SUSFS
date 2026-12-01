@@ -146,6 +146,7 @@ jobs:
       kernelsu_variant: ${{ inputs.kernelsu_variant }}
 
   build-a12-5-10:
+    needs: get-manager
     if: inputs.build_a12_5_10 || inputs.build_all
     uses: ./.github/workflows/kernel-a12-5-10.yml
     secrets: inherit
@@ -165,9 +166,11 @@ jobs:
       droidspaces: ${{ inputs.droidspaces }}
       artifact_upload_mode: "上传全部"
       droidspaces_ntsync: ${{ inputs.droidspaces_ntsync }}
+      nova_lock: ${{ needs.get-manager.outputs.novaLock }}
       called_from_main: true
 
   build-a13-5-15:
+    needs: get-manager
     if: inputs.build_a13_5_15 || inputs.build_all
     uses: ./.github/workflows/kernel-a13-5-15.yml
     secrets: inherit
@@ -187,9 +190,11 @@ jobs:
       droidspaces: ${{ inputs.droidspaces }}
       artifact_upload_mode: "上传全部"
       droidspaces_ntsync: ${{ inputs.droidspaces_ntsync }}
+      nova_lock: ${{ needs.get-manager.outputs.novaLock }}
       called_from_main: true
 
   build-a14-6-1:
+    needs: get-manager
     if: inputs.build_a14_6_1 || inputs.build_all
     uses: ./.github/workflows/kernel-a14-6-1.yml
     secrets: inherit
@@ -209,9 +214,11 @@ jobs:
       droidspaces: ${{ inputs.droidspaces }}
       artifact_upload_mode: "上传全部"
       droidspaces_ntsync: ${{ inputs.droidspaces_ntsync }}
+      nova_lock: ${{ needs.get-manager.outputs.novaLock }}
       called_from_main: true
 
   build-a15-6-6:
+    needs: get-manager
     if: inputs.build_a15_6_6 || inputs.build_all
     uses: ./.github/workflows/kernel-a15-6-6.yml
     secrets: inherit
@@ -231,9 +238,11 @@ jobs:
       droidspaces: ${{ inputs.droidspaces }}
       artifact_upload_mode: "上传全部"
       droidspaces_ntsync: ${{ inputs.droidspaces_ntsync }}
+      nova_lock: ${{ needs.get-manager.outputs.novaLock }}
       called_from_main: true
 
   build-a16-6-12:
+    needs: get-manager
     if: inputs.build_a16_6_12 || inputs.build_all
     uses: ./.github/workflows/kernel-a16-6-12.yml
     secrets: inherit
@@ -253,6 +262,7 @@ jobs:
       droidspaces: ${{ inputs.droidspaces }}
       artifact_upload_mode: "上传全部"
       droidspaces_ntsync: ${{ inputs.droidspaces_ntsync }}
+      nova_lock: ${{ needs.get-manager.outputs.novaLock }}
       called_from_main: true
 
   # 汇总所有构建任务中的 .rej 文件，方便调试补丁问题

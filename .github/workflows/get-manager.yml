@@ -10,6 +10,9 @@ on:
         required: true
         type: string
     outputs:
+      novaLock:
+        description: "Verified official Nova APK identity and pinned source commits"
+        value: ${{ jobs.get_ksu_manager.outputs.novaLock }}
       susVer:
         description: "The fetched SUSFS version number"
         value: ${{ jobs.get_ksu_manager.outputs.susVer }}
@@ -22,6 +25,7 @@ jobs:
   get_ksu_manager:
     runs-on: ubuntu-24.04
     outputs:
+      novaLock: ${{ steps.nova.outputs.lock }}
       ksuVer: ${{ steps.get_version.outputs.kversion }}
       susVer: ${{ steps.get_version.outputs.sversion }}
     env:
@@ -32,6 +36,9 @@ jobs:
       NOVA_GITHUB_REPO: SukiSU-Nova/SukiSU-Nova
 
     steps:
+      - name: 检出配套校验脚本
+        uses: actions/checkout@v7
+
       - name: 🧐 Debug Workflow Caller Context
         run: |
           echo "==================== DEBUG CONTEXT ===================="
@@ -39,8 +46,8 @@ jobs:
           echo "EVENT NAME: ${{ github.event_name }}"
           echo " "
           echo "--- CALLER INFORMATION ---"
-          echo "  - Caller Repository: ${{ github.caller_repository }}"
-          echo "  - Caller Workflow:   ${{ github.caller_workflow }}"
+          echo "  - Caller Repository: ${{ github.repository }}"
+          echo "  - Caller Workflow:   ${{ github.workflow_ref }}"
           echo "  - Caller User:       ${{ github.triggering_actor }}"
           echo " "
           echo "--- WORKFLOW & JOB INFORMATION ---"
@@ -58,7 +65,12 @@ jobs:
       - name: 安装依赖
         run: |
           sudo apt-get update
-          sudo apt-get install -y git curl jq
+          sudo apt-get install -y git curl jq aapt apksigner
+
+      - name: 下载并验证官方 Nova 管理器
+        if: inputs.kernelsu_variant == 'SukiSU'
+        id: nova
+        run: python3 scripts/nova_manager.py
 
       - name: 获取 KSU & SUSFS 版本
         id: get_version
@@ -108,45 +120,11 @@ jobs:
           fi
 
           if [ "${{ inputs.kernelsu_variant }}" == "SukiSU" ]; then
-            # 管理器按 GitHub main 的版本判断；GitHub builtin 仍保留旧规则，不能用来筛新版 APK。
-            MAIN_SHA=$(gh api "repos/$NOVA_GITHUB_REPO/commits/main" --jq '.sha')
-            if ! [[ "$MAIN_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-              echo "::error::无法获取 SukiSU-Nova GitHub main 提交"
+            KSU_VERSION="$NOVA_VERIFIED_VERSION"
+            if ! [[ "$KSU_VERSION" =~ ^[0-9]+$ ]]; then
+              echo "::error::缺少已验证的 Nova APK 版本，禁止回退到旧版本"
               exit 1
             fi
-            # 每页只返回一个提交，最后一页的页码就是同一提交快照的历史数量。
-            MAIN_COUNT=$(gh api --include "repos/$NOVA_GITHUB_REPO/commits?sha=$MAIN_SHA&per_page=1" |
-              sed -nE '/^[Ll][Ii][Nn][Kk]:/s/.*[?&]page=([0-9]+)>; rel="last".*/\1/p')
-            VERSION_RULE=$(gh api -H 'Accept: application/vnd.github.raw+json' \
-              "repos/$NOVA_GITHUB_REPO/contents/kernel/Kbuild?ref=$MAIN_SHA")
-            VERSION_BASE=$(awk '$1 == "VERSION_BASE" {print $3; exit}' <<< "$VERSION_RULE")
-            VERSION_OFFSET=$(awk '$1 == "VERSION_OFFSET" {print $3; exit}' <<< "$VERSION_RULE")
-            OFFSET_SIGN=$(awk '$1 == "KSU_VERSION" && match($0, /[+-][[:space:]]*\$\(VERSION_OFFSET\)/) {print substr($0,RSTART,1); exit}' <<< "$VERSION_RULE")
-            if ! [[ "$MAIN_COUNT" =~ ^[0-9]+$ && "$VERSION_BASE" =~ ^[0-9]+$ && "$VERSION_OFFSET" =~ ^[0-9]+$ && "$OFFSET_SIGN" =~ ^[+-]$ ]]; then
-              echo "::error::无法从 GitHub main 解析 SukiSU-Nova 版本规则或提交数"
-              exit 1
-            fi
-            # 内核版本由 build.yml 对齐到「官方当前可得的 Manager APK 版本」，
-            # 这里必须用同一口径，否则 artifact 命名会再次和内核版本错位。
-            APK_VER=$(gh api "repos/$NOVA_GITHUB_REPO/releases?per_page=30" \
-              --jq '[.[].assets[]?.name] | .[] ' 2>/dev/null \
-              | grep -oE 'SukiSU_Nova_[A-Za-z0-9._-]+_[0-9]+-arm64-v8a-release\.apk' \
-              | sed -E 's/.*_([0-9]+)-arm64-v8a-release\.apk$/\1/' | sort -n | tail -n1 || true)
-            if [[ "$APK_VER" =~ ^[0-9]+$ ]]; then
-              KSU_VERSION=$APK_VER
-              NOVA_MIN_VERSION=$APK_VER
-              echo "官方 Manager APK 最高版本: $APK_VER（内核侧已对齐到同一数字）"
-            elif [ "$OFFSET_SIGN" == "+" ]; then
-              KSU_VERSION=$((VERSION_BASE + MAIN_COUNT + VERSION_OFFSET))
-              NOVA_MIN_VERSION=35000
-              echo "::warning::未取到 APK 版本，回退到提交数推导: $KSU_VERSION"
-            else
-              KSU_VERSION=$((VERSION_BASE + MAIN_COUNT - VERSION_OFFSET))
-              NOVA_MIN_VERSION=$VERSION_BASE
-              echo "::warning::未取到 APK 版本，回退到提交数推导: $KSU_VERSION"
-            fi
-            echo "SukiSU-Nova GitHub main 提交数: $MAIN_COUNT，Manager 版本: $KSU_VERSION"
-            echo "NOVA_MIN_VERSION=$NOVA_MIN_VERSION" >> "$GITHUB_ENV"
           elif [ "${{ inputs.kernelsu_variant }}" == "SukiSU(40726)" ]; then
             KSU_VERSION=40726
           elif [ "${{ inputs.kernelsu_variant }}" == "SukiSU(40548)" ]; then
@@ -176,7 +154,7 @@ jobs:
 
       - name: 添加 KernelSU
         id: add_KSU
-        continue-on-error: true
+        continue-on-error: ${{ inputs.kernelsu_variant != 'SukiSU' }}
         run: |
           case "${{ inputs.kernelsu_variant }}" in
             "SukiSU(40726)") LEGACY_RELEASE_TAG="v2.1.0-r2"; LEGACY_DIR="SukiSU_40726" ;;
@@ -223,45 +201,11 @@ jobs:
             exit 1
           fi
 
-          download_nova_manager() (
-            local candidates name url tmp_dir
-            # 正式 Release 的标签可能早于附件更新，版本号以官方 APK 文件名为准。
-            candidates=$(
-              {
-                gh api "repos/$NOVA_GITHUB_REPO/releases?per_page=20" || true
-                printf '\n'
-                gh api "repos/$NOVA_GITHUB_REPO/releases/tags/manager-ci" || true
-              } | jq -sr --argjson min "$NOVA_MIN_VERSION" --argjson max "$TARGET_KSU_VERSION" \
-                --arg source "https://github.com/$NOVA_GITHUB_REPO/releases/download/" '
-                [ .[] | if type == "array" then .[] else . end | select(.draft != true) | .assets[]? |
-                  select(.browser_download_url | strings | startswith($source)) |
-                  (.name | capture("^SukiSU_Nova_[A-Za-z0-9._-]+_(?<version>[0-9]+)-arm64-v8a-release\\.apk$")) as $apk |
-                  ($apk.version | tonumber) as $version | select($version >= $min and $version <= $max) |
-                  [$version, .name, .browser_download_url]
-                ] | sort_by(-.[0])[] | .[1:] | @tsv') || return 1
-            [ -n "$candidates" ] || return 1
-
-            tmp_dir=$(mktemp -d) || return 1
-            trap 'rm -rf -- "$tmp_dir"' EXIT
-            mkdir "$tmp_dir/apks" || return 1
-            while IFS=$'\t' read -r name url; do
-              if curl -fsSL --retry 2 --connect-timeout 8 --max-time 90 -o "$tmp_dir/download.apk" "$url"; then
-                mv -- "$tmp_dir/download.apk" "$tmp_dir/apks/$name" || return 1
-                mkdir -p manager-artifacts && rm -rf -- manager-artifacts/SukiSU-Nova && \
-                  mv -- "$tmp_dir/apks" manager-artifacts/SukiSU-Nova || return 1
-                echo "已下载 $name"
-                return 0
-              fi
-              echo "::warning::下载 $name 失败，尝试其他可用附件"
-            done <<< "$candidates"
-            return 1
-          )
-
           if [ "${{ inputs.kernelsu_variant }}" == "SukiSU" ]; then
-            if ! download_nova_manager; then
-              echo "::warning::未找到可下载且与 KSU $TARGET_KSU_VERSION 同版本系列的 SukiSU-Nova arm64-v8a Manager"
-              exit 1
-            fi
+            test "$TARGET_KSU_VERSION" = "$NOVA_VERIFIED_VERSION" || exit 1
+            test -s nova-lock.json || exit 1
+            test -n "$(find manager-artifacts/SukiSU-Nova -name '*.apk' -print -quit)" || exit 1
+            echo "使用已验证的官方 Nova APK：$NOVA_VERIFIED_VERSION"
             exit 0
           fi
 
@@ -543,6 +487,14 @@ jobs:
         if: steps.add_KSU.outcome == 'failure'
         run: echo "下载CI构建的KSU失败!"
 
+      - name: 上传 Nova 配套版本记录
+        if: inputs.kernelsu_variant == 'SukiSU'
+        uses: actions/upload-artifact@v6
+        with:
+          name: Nova-Manager-Lock
+          path: nova-lock.json
+          if-no-files-found: error
+
       - name: 上传APK
         if: steps.add_KSU.outcome == 'success'
         uses: actions/upload-artifact@v6
@@ -550,6 +502,7 @@ jobs:
           name: ${{ inputs.kernelsu_variant }}-Manager(${{ env.KSU_VERSION }})
           path: |
             manager-artifacts/**/*.apk
+          if-no-files-found: error
 
       - name: 上传SUSFS模块
         if: steps.add_SUSFS.outcome == 'success'

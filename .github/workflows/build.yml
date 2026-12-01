@@ -22,6 +22,11 @@ on:
         type: string
 
       # ==================== KernelSU 配置 ====================
+      nova_lock:
+        description: "Verified Manager lock supplied by get-manager"
+        required: false
+        type: string
+        default: ""
       ksu_variant:
         required: true
         type: string
@@ -47,15 +52,12 @@ on:
       use_zram:
         required: true
         type: boolean
-        default: true
       use_bbg:
         required: true
         type: boolean
-        default: true
       use_kpm:
         required: true
         type: string
-        default: "disabled (关闭)"
       use_rekernel:
         required: false
         type: boolean
@@ -79,7 +81,6 @@ on:
       enable_susfs:
         required: true
         type: boolean
-        default: true
       supp_op:
         required: false
         type: boolean
@@ -104,6 +105,9 @@ jobs:
     timeout-minutes: 60
 
     env:
+      NOVA_LOCK: ${{ inputs.nova_lock }}
+      NOVA_USE_SUSFS: ${{ inputs.enable_susfs }}
+      NOVA_KPM_DISABLED: ${{ inputs.use_kpm == 'disabled (关闭)' }}
       CCACHE_COMPILERCHECK: "%compiler% -dumpmachine; %compiler% -dumpversion"
       CCACHE_NOHASHDIR: "true"
       CCACHE_HARDLINK: "true"
@@ -655,6 +659,16 @@ jobs:
             fi
           fi
 
+          if [ "$variant_input" = "SukiSU" ]; then
+            # The Manager job resolved one immutable pairing for this entire run.
+            python3 -c 'import sys; sys.path.insert(0, "scripts"); from nova_kernel import read_lock; read_lock()'
+            if [ "${{ inputs.enable_susfs }}" = "true" ]; then
+              NOVA_SOURCE_SHA=$(jq -er '.builtin_commit' <<< "$NOVA_LOCK")
+            else
+              NOVA_SOURCE_SHA=$(jq -er '.manager_commit' <<< "$NOVA_LOCK")
+            fi
+            echo "NOVA_SOURCE_SHA=$NOVA_SOURCE_SHA" >> "$GITHUB_ENV"
+          fi
           echo "BRANCH=$BRANCH" >> $GITHUB_ENV
           echo "KSU 分支: $BRANCH"
 
@@ -682,8 +696,17 @@ jobs:
               curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/refs/heads/dev/kernel/setup.sh" | bash -s dev_susfs
               ;;
             "SukiSU")
-              echo "添加 ${{ inputs.ksu_variant }}..."
-              curl -LSs "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU-Nova/main/kernel/setup.sh" | bash $BRANCH
+              set -euo pipefail
+              echo "添加已锁定的 SukiSU 源码: $NOVA_SOURCE_SHA"
+              git init KernelSU
+              git -C KernelSU remote add origin https://git.zako.shirkneko.top:20004/shirkneko/SukiSU.git
+              git -C KernelSU -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=120 fetch --depth=1 origin "$NOVA_SOURCE_SHA"
+              git -C KernelSU checkout --detach FETCH_HEAD
+              test "$(git -C KernelSU rev-parse HEAD)" = "$NOVA_SOURCE_SHA"
+              # Integrate the pinned source directly; upstream setup.sh can silently fall back on checkout failure.
+              ln -s ../../KernelSU/kernel common/drivers/kernelsu
+              grep -q 'kernelsu/' common/drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> common/drivers/Makefile
+              grep -q 'drivers/kernelsu/Kconfig' common/drivers/Kconfig || printf '\nsource "drivers/kernelsu/Kconfig"\n' >> common/drivers/Kconfig
               ;;
             "BakaSU")
               echo "添加 BakaSU..."
@@ -756,20 +779,8 @@ jobs:
             KBUILD_FILE="./kernel/kbuild-config/version.mk"
           fi
 
-          # 内核 KSU 版本对齐「官方当前可得的 Manager APK 版本」。
-          # 内核版本取自 Forgejo main 提交数（4119），Manager 只有 GitHub Release 的
-          # APK（按 GitHub main 4008 提交算），两者相差约 111，会出现 35115 / 35000 倒挂。
-          UPSTREAM_MGR_VER=$(curl -fsSL --retry 3 --connect-timeout 20 \
-            "https://api.github.com/repos/SukiSU-Nova/SukiSU-Nova/releases?per_page=30" \
-            | grep -oE 'SukiSU_Nova_[A-Za-z0-9._-]+_[0-9]+-arm64-v8a-release\.apk' \
-            | sed -E 's/.*_([0-9]+)-arm64-v8a-release\.apk$/\1/' | sort -n | tail -n1 || true)
-          if [[ "$UPSTREAM_MGR_VER" =~ ^[0-9]+$ ]] \
-              && grep -qE '^[[:space:]]*KSU_VERSION[[:space:]]*:=' "$KBUILD_FILE"; then
-            sed -i -E "s|^[[:space:]]*KSU_VERSION[[:space:]]*:=.*|KSU_VERSION     := $UPSTREAM_MGR_VER|" "$KBUILD_FILE"
-            echo "内核 KSU_VERSION 已固定为 $UPSTREAM_MGR_VER（对齐官方 Manager APK）"
-            grep -nE '^[[:space:]]*KSU_VERSION[[:space:]]*:=' "$KBUILD_FILE"
-          else
-            echo "::warning::未获取到官方 Manager APK 版本，保持源码原有版本规则"
+          if [ "${{ inputs.ksu_variant }}" = "SukiSU" ]; then
+            python3 "$GITHUB_WORKSPACE/scripts/nova_kernel.py" prepare "$PWD"
           fi
 
           if grep -qE '^[[:space:]]*define get_ksu_version_full$' "$KBUILD_FILE"; then
@@ -1864,6 +1875,10 @@ jobs:
               echo "退出码: $BUILD_STATUS"
             } >> "$LOG_FILE"
             exit "$BUILD_STATUS"
+
+      - name: 核验已编译内核与管理器版本一致
+        if: inputs.ksu_variant == 'SukiSU' && inputs.ksu_mode != '禁用KSU'
+        run: python3 scripts/nova_kernel.py verify "$KERNEL_ROOT"
 
       - name: 整理编译失败日志
         if: ${{ always() && steps.compile_kernel.outcome == 'failure' }}

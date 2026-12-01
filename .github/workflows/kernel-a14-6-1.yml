@@ -106,6 +106,10 @@ on:
         default: false
   workflow_call:
     inputs:
+      nova_lock:
+        required: false
+        type: string
+        default: ""
       kernelsu_variant:
         required: true
         type: string
@@ -171,6 +175,8 @@ on:
 jobs:
   build-kernels-a14-6-1:
     name: "6.1.${{ matrix.sub_level }}-${{ matrix.os_patch_level }}"
+    needs: get-ksu-manager
+    if: ${{ !cancelled() && (needs.get-ksu-manager.result == 'success' || (inputs.called_from_main && needs.get-ksu-manager.result == 'skipped')) }}
     strategy:
       fail-fast: false
       matrix:
@@ -229,6 +235,7 @@ jobs:
       sub_level: ${{ matrix.sub_level }}
       os_patch_level: ${{ matrix.os_patch_level }}
       ksu_variant: ${{ inputs.kernelsu_variant }}
+      nova_lock: ${{ inputs.nova_lock || needs.get-ksu-manager.outputs.novaLock }}
       version: ${{ inputs.version || '' }}
       build_time: ${{ inputs.build_time || '' }}
       use_zram: ${{ inputs.use_zram }}

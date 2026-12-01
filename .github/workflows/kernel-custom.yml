@@ -203,7 +203,7 @@ jobs:
 
   build-custom-kernel:
     name: "${{ needs.resolve-version.outputs.kernel_full }}-${{ needs.resolve-version.outputs.android_version }}-${{ inputs.os_patch_level }}"
-    needs: resolve-version
+    needs: [resolve-version, get-ksu-manager]
     uses: ./.github/workflows/build.yml
     secrets: inherit
     with:
@@ -213,6 +213,7 @@ jobs:
       os_patch_level: ${{ inputs.os_patch_level }}
       revision: "r1"
       ksu_variant: ${{ inputs.kernelsu_variant }}
+      nova_lock: ${{ needs.get-ksu-manager.outputs.novaLock }}
       version: ${{ inputs.version || '' }}
       build_time: ${{ inputs.build_time || '' }}
       use_zram: ${{ inputs.use_zram }}
