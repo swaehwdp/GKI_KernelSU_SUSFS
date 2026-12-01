@@ -102,7 +102,7 @@ jobs:
   build-kernel:
     name: "${{ inputs.kernel_version }}.${{ inputs.sub_level }}-${{ inputs.android_version }}-${{ inputs.os_patch_level }}-${{ inputs.ksu_variant }}"
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 150
 
     env:
       NOVA_LOCK: ${{ inputs.nova_lock }}
@@ -1804,13 +1804,40 @@ jobs:
             fi
           fi
 
+      - name: 固定编译配置，供所有重试复用
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$KERNEL_ROOT"
+          if [ ! -f "build/build.sh" ]; then
+            FRAG="common/arch/arm64/configs/ksu.fragment"
+            # 只在首次编译前生成；恢复 defconfig 后不能再次从它生成片段。
+            python3 - "$DEFCONFIG.orig" "$DEFCONFIG" "$FRAG" <<'PY'
+          import difflib
+          import pathlib
+          import sys
+
+          original, modified, fragment = map(pathlib.Path, sys.argv[1:])
+          before = original.read_text().splitlines()
+          after = modified.read_text().splitlines()
+          added = [line[2:].strip() for line in difflib.ndiff(before, after)
+                   if line.startswith("+ ")]
+          fragment.write_text("\n".join(added) + ("\n" if added else ""))
+          PY
+            cp "$DEFCONFIG.orig" "$DEFCONFIG"
+            sha256sum "$FRAG" > "$FRAG.sha256"
+            echo "=== 所有编译尝试共用的配置 ==="
+            cat "$FRAG"
+            echo "============================"
+          fi
+
       - name: 编译内核
         id: compile_kernel
         uses: nick-fields/retry@v4
         with:
           shell: bash
-          timeout_minutes: 30
-          max_attempts: 3
+          timeout_minutes: 60
+          max_attempts: 2
           retry_on: timeout
           command: |
             LOG_DIR="$GITHUB_WORKSPACE/build-logs"
@@ -1845,13 +1872,12 @@ jobs:
                 LTO=thin BUILD_CONFIG=common/build.config.gki.aarch64 build/build.sh CC="/usr/bin/ccache clang" || exit 1
                 strings "out/${{ inputs.android_version }}-${{ inputs.kernel_version }}/dist/Image" | grep 'Linux version'
               else
-                # 提取 gki_defconfig 修改到 fragment，避免 bazel trim 检查失败
+                # 每次重试校验同一份配置，禁止从已恢复的 defconfig 覆盖它。
                 FRAG="common/arch/arm64/configs/ksu.fragment"
-                diff "$DEFCONFIG.orig" "$DEFCONFIG" | grep '^>' | sed 's/^> //; s/^[[:space:]]*//' > "$FRAG" || true
-                cp "$DEFCONFIG.orig" "$DEFCONFIG"
-                echo "=== KSU Fragment 内容 ==="
+                sha256sum --check "$FRAG.sha256" || exit 1
+                echo "=== KSU Fragment 内容（已核对校验和） ==="
                 cat "$FRAG"
-                echo "========================="
+                echo "====================================="
                 FRAG_FLAG=""
                 if [ -s "$FRAG" ]; then
                   FRAG_FLAG="--defconfig_fragment=//common:arch/arm64/configs/ksu.fragment"
